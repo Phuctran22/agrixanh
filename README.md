@@ -1,23 +1,22 @@
-# 🌿 AgriXanh — Hệ thống TMĐT Nông sản Tích hợp AI
+# AgriXanh — Hệ thống TMĐT Nông sản Tích hợp AI
 
 Nền tảng thương mại điện tử nông sản sạch đa nhà vườn tích hợp **Hybrid Explainable AI Vision 4 bước** phân loại chất lượng tự động, truy xuất nguồn gốc lô **QR 4 góc**, tồn kho **FEFO**, giao vận chuỗi lạnh và **Trợ lý AI Copilot** phân quyền theo vai trò.
 
-## ✨ Tính năng chính
+## Tính năng chính
 
 - **Phân quyền RBAC 5 vai trò**: `GUEST`, `BUYER`, `SELLER`, `SHIPPER`, `ADMIN` với xác thực JWT và thu hồi phiên khi đổi mật khẩu.
 - **Hybrid AI Vision 4 bước**: Kết hợp lọc màu HSV, CNN nội bộ (`EfficientNet-B0`), Google Gemini Vision và Logic mờ giải mờ CoG theo thang 4 hạng (`Loại 1`, `Loại 2`, `Hàng chế biến`, `Hàng loại bỏ` — chặn cứng HTTP 422).
-- **Truy xuất lô QR 4 góc**: Chụp 4 góc ảnh kèm mã thử thách 4 số, chống trùng ảnh bằng SHA-256 & Perceptual Hash, xóa EXIF và in nhãn PDF QR.
 - **Đặt hàng đa nhà vườn, FEFO & COD**: Tự tách đơn theo từng shop, trừ kho theo hạn gần nhất (FEFO), sổ cái tồn kho bất biến, định tuyến chuỗi lạnh 10 tỉnh/thành và đối soát COD theo kỳ.
-- **AI Copilot Zero-Trust**: Hỗ trợ riêng 3 phân hệ Khách hàng, Nhà vườn và Quản trị viên, kèm theo dõi hạn mức Quota ngày (GMT+7).
+- **AI Chat Bot**: Hỗ trợ riêng 3 phân hệ Khách hàng, Nhà vườn và Quản trị viên.
 
-## 🧱 Công nghệ sử dụng
+## Công nghệ sử dụng
 
 - **Frontend**: React 19, Vite 8, Tailwind CSS v4
 - **Backend**: Python 3.12, FastAPI, Pydantic v2, SQLAlchemy Core (`aioodbc`)
 - **Cơ sở dữ liệu**: Microsoft SQL Server (schema `dbo.*`)
 - **AI & Xử lý ảnh**: Google Gemini API, PyTorch (`EfficientNet-B0`), Pillow, `qrcode`
 
-## 📁 Cấu trúc dự án
+## Cấu trúc dự án
 
 ```text
 AgriXanh/
@@ -34,7 +33,7 @@ AgriXanh/
 └── run_frontend.bat    # Chạy nhanh Frontend (Windows)
 ```
 
-## 🚀 Cài đặt & Khởi chạy
+## Cài đặt & Khởi chạy
 
 ### 1. Tạo cơ sở dữ liệu SQL Server
 
@@ -73,6 +72,6 @@ npm run dev
 ## ⚙️ Lưu ý cấu hình `backend/.env`
 
 - **SQL Server**: Giữ `SQL_SERVER=localhost\SQLEXPRESS`, `DB_NAME=agrixanh_db`, `SQL_TRUST_SERVER_CERTIFICATE=true`. Bật `SQL_SEED_DEMO_DATA=true` để tự nạp dữ liệu mẫu khi database còn trống.
-- **AI Vision & Copilot**: Điền `GEMINI_API_KEY` hợp lệ (không tự sinh kết quả giả khi thiếu key).
+- **AI Vision & Ai Chat Bot**: Điền `GEMINI_API_KEY` hợp lệ (không tự sinh kết quả giả khi thiếu key).
 - **Giao vận**: Đặt `SHIPPING_DEMO=true` để chạy mô phỏng nội bộ; khi tích hợp GHN thực tế, đặt `SHIPPING_DEMO=false` và cấu hình `GHN_TOKEN`, `GHN_SHOP_ID`, `GHN_WEBHOOK_SECRET`.
 - **Email đặt lại mật khẩu**: Cấu hình `PUBLIC_APP_URL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`.
