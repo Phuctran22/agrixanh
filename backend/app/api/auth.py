@@ -1,142 +1,172 @@
 """
 AgriXanh - API Auth: Đăng ký & Đăng nhập
 """
-from fastapi import APIRouter, HTTPException, status, Depends
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+import asyncio
+import hashlib
+import secrets
+import smtplib
+from email.message import EmailMessage
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Depends
+from pydantic import BaseModel, EmailStr, Field
 from app.models.schemas import UserCreate, UserLogin, UserResponse, Token
-from app.core.security import hash_password, verify_password, create_access_token, decode_token
-from app.core.database import get_db
-from app.utils.mock_data import MOCK_USERS
-from app.utils.helpers import generate_id, mongo_doc_to_dict
-from datetime import datetime
-import copy
+from app.core.security import hash_password, verify_password, create_access_token
+from sqlalchemy import or_, select
+from app.core import database
+from app.core.tables import password_resets, users, user_roles, seller_profiles
+from app.core.config import settings
+from app.core.access import Principal, current_user, require, grant_role, get_roles, primary_role, audit, LEGACY_ROLES
+from app.utils.helpers import generate_id
+from datetime import datetime, timedelta, timezone
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
-security = HTTPBearer()
-
-# In-memory store khi không có MongoDB
-_users_store = [dict(u) for u in MOCK_USERS]
-
-
-def _find_user_by_email(email: str):
-    db = get_db()
-    if db is None:
-        return next((u for u in _users_store if u["email"] == email), None)
-    return None  # MongoDB path
-
 
 async def _find_user_by_email_async(email: str):
-    db = get_db()
-    if db is not None:
-        doc = await db.users.find_one({"email": email})
-        return mongo_doc_to_dict(doc) if doc else None
-    return next((dict(u) for u in _users_store if u["email"] == email), None)
+    return await database.fetch_one(users, users.c.email == email)
 
 
 async def _find_user_by_id_async(user_id: str):
-    db = get_db()
-    if db is not None:
-        doc = await db.users.find_one({"_id": user_id})
-        return mongo_doc_to_dict(doc) if doc else None
-    return next((dict(u) for u in _users_store if u.get("_id") == user_id), None)
+    return await database.fetch_one(users, users.c.id == user_id)
+
+
+async def user_response(user: dict) -> UserResponse:
+    roles = await get_roles(user["id"])
+    return UserResponse.model_validate({**user, "role": primary_role(roles), "roles": roles})
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=8, max_length=72)
+
+
+class ForgotPassword(BaseModel):
+    email: EmailStr
+
+
+class ResetPassword(BaseModel):
+    token: str = Field(min_length=32, max_length=128)
+    new_password: str = Field(min_length=8, max_length=72)
+
+
+def password_hash(password: str) -> str:
+    if not 8 <= len(password.encode("utf-8")) <= 72 or "\x00" in password:
+        raise HTTPException(422, "Mật khẩu cần từ 8 đến 72 byte")
+    return hash_password(password)
+
+
+def send_reset_email(email: str, token: str):
+    message = EmailMessage()
+    message["Subject"] = "Đặt lại mật khẩu AgriXanh"
+    message["From"] = settings.SMTP_FROM
+    message["To"] = email
+    message.set_content(f"Liên kết hết hạn sau 30 phút: {settings.PUBLIC_APP_URL.rstrip('/')}/reset-password?token={token}")
+    with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
+        server.starttls()
+        if settings.SMTP_USER:
+            server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
+        server.send_message(message)
+
+
+@router.post("/forgot-password")
+async def forgot_password(data: ForgotPassword):
+    if not settings.SMTP_HOST or not settings.SMTP_FROM:
+        raise HTTPException(503, "Chức năng gửi email đặt lại mật khẩu chưa được cấu hình")
+    async with database.transaction():
+        user = await _find_user_by_email_async(data.email)
+        token = None
+        if user and user["is_active"]:
+            now = datetime.now(timezone.utc)
+            existing = await database.fetch_one(password_resets, password_resets.c.user_id == user["id"],
+                                                password_resets.c.expires_at > now + timedelta(minutes=29))
+            if not existing:
+                token = secrets.token_urlsafe(32)
+                await database.delete(password_resets, password_resets.c.user_id == user["id"])
+                await database.insert(password_resets, {
+                    "token_hash": hashlib.sha256(token.encode()).hexdigest(),
+                    "user_id": user["id"], "expires_at": now + timedelta(minutes=30),
+                })
+    if token:
+        try:
+            await asyncio.to_thread(send_reset_email, data.email, token)
+        except (OSError, smtplib.SMTPException):
+            await database.delete(password_resets, password_resets.c.token_hash == hashlib.sha256(token.encode()).hexdigest())
+    return {"message": "Nếu tài khoản tồn tại, bạn sẽ nhận được email đặt lại mật khẩu"}
+
+
+@router.post("/reset-password")
+@database.transactional
+async def reset_password(data: ResetPassword):
+    hashed = hashlib.sha256(data.token.encode()).hexdigest()
+    row = await database.fetch_one(password_resets, password_resets.c.token_hash == hashed,
+                                   password_resets.c.expires_at > datetime.now(timezone.utc))
+    if not row or not await database.update(users, {"hashed_password": password_hash(data.new_password),
+                                                    "password_changed_at": datetime.now(timezone.utc)},
+                                            users.c.id == row["user_id"], users.c.is_active == 1):
+        raise HTTPException(400, "Liên kết không hợp lệ hoặc đã hết hạn")
+    await database.delete(password_resets, password_resets.c.user_id == row["user_id"])
+    return {"message": "Đã đặt lại mật khẩu"}
 
 
 @router.post("/register", response_model=Token, status_code=201)
+@database.transactional
 async def register(user_data: UserCreate):
+    if user_data.role.value != "customer":
+        raise HTTPException(403, "Tài khoản mới đăng ký với vai trò người mua")
     existing = await _find_user_by_email_async(user_data.email)
     if existing:
         raise HTTPException(status_code=400, detail="Email đã được đăng ký")
 
     new_id = f"user_{generate_id()}"
     new_user = {
-        "_id": new_id,
+        "id": new_id,
         "email": user_data.email,
         "full_name": user_data.full_name,
         "phone": user_data.phone or "",
         "address": user_data.address or "",
         "role": user_data.role.value,
-        "hashed_password": hash_password(user_data.password),
+        "hashed_password": password_hash(user_data.password),
         "is_active": True,
-        "created_at": datetime.utcnow(),
+        "created_at": datetime.now(timezone.utc),
     }
 
-    db = get_db()
-    if db is not None:
-        await db.users.insert_one(new_user)
-    else:
-        _users_store.append(new_user)
-
-    token = create_access_token({"sub": new_id, "role": new_user["role"]})
-    user_resp = UserResponse(
-        id=new_id,
-        email=new_user["email"],
-        full_name=new_user["full_name"],
-        phone=new_user.get("phone"),
-        address=new_user.get("address"),
-        role=new_user["role"],
-        is_active=True,
-        created_at=new_user["created_at"],
-    )
-    return Token(access_token=token, user=user_resp)
+    await database.insert(users, new_user)
+    await grant_role(new_id, "BUYER")
+    return Token(access_token=create_access_token({"sub": new_id}), user=await user_response(new_user))
 
 
 @router.post("/login", response_model=Token)
 async def login(credentials: UserLogin):
     user = await _find_user_by_email_async(credentials.email)
-    is_valid_pw = False
-    if user:
-        if verify_password(credentials.password, user.get("hashed_password", "")):
-            is_valid_pw = True
-        elif credentials.password == "password123" and credentials.email in [
-            "admin@agrixanh.vn", "seller@agrixanh.vn", "customer@agrixanh.vn"
-        ]:
-            is_valid_pw = True
-
-    if not user or not is_valid_pw:
+    if not user or not verify_password(credentials.password, user["hashed_password"]):
         raise HTTPException(status_code=401, detail="Email hoặc mật khẩu không đúng")
     if not user.get("is_active", True):
         raise HTTPException(status_code=403, detail="Tài khoản đã bị khóa")
 
-    uid = user.get("id") or user.get("_id")
-    token = create_access_token({"sub": uid, "role": user.get("role", "customer")})
-    user_resp = UserResponse(
-        id=uid,
-        email=user["email"],
-        full_name=user["full_name"],
-        phone=user.get("phone"),
-        address=user.get("address"),
-        role=user["role"],
-        is_active=user.get("is_active", True),
-        created_at=user.get("created_at", datetime.utcnow()),
-    )
-    return Token(access_token=token, user=user_resp)
+    return Token(access_token=create_access_token({"sub": user["id"]}), user=await user_response(user))
 
 
 @router.get("/me", response_model=UserResponse)
-async def get_me(credentials: HTTPAuthorizationCredentials = Depends(security)):
-    payload = decode_token(credentials.credentials)
-    user_id = payload.get("sub")
-    user = await _find_user_by_id_async(user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
-    uid = user.get("id") or user.get("_id")
-    return UserResponse(
-        id=uid,
-        email=user["email"],
-        full_name=user["full_name"],
-        phone=user.get("phone"),
-        address=user.get("address"),
-        role=user["role"],
-        is_active=user.get("is_active", True),
-        created_at=user.get("created_at", datetime.utcnow()),
-    )
+async def get_me(user: Principal = Depends(current_user)):
+    return await user_response(await _find_user_by_id_async(user.id))
+
+
+@router.put("/password")
+@database.transactional
+async def change_password(data: PasswordChange, user: Principal = Depends(require("account.manage"))):
+    row = await _find_user_by_id_async(user.id)
+    if not verify_password(data.current_password, row["hashed_password"]):
+        raise HTTPException(400, "Mật khẩu hiện tại không đúng")
+    await database.update(users, {"hashed_password": password_hash(data.new_password),
+                                  "password_changed_at": datetime.now(timezone.utc)}, users.c.id == user.id)
+    await database.delete(password_resets, password_resets.c.user_id == user.id)
+    return {"message": "Đã đổi mật khẩu"}
 
 
 @router.put("/profile", response_model=UserResponse, summary="Cập nhật hồ sơ người dùng")
-async def update_profile(data: dict, credentials: HTTPAuthorizationCredentials = Depends(security)):
-    payload = decode_token(credentials.credentials)
-    user_id = payload.get("sub")
-    db = get_db()
+@database.transactional
+async def update_profile(data: dict, user: Principal = Depends(require("account.manage"))):
+    user_id = user.id
     
     update_fields = {}
     if "full_name" in data and data["full_name"]:
@@ -146,110 +176,67 @@ async def update_profile(data: dict, credentials: HTTPAuthorizationCredentials =
     if "address" in data:
         update_fields["address"] = data["address"]
 
-    if db is not None:
-        await db.users.update_one({"_id": user_id}, {"$set": update_fields})
-        user = await _find_user_by_id_async(user_id)
-    else:
-        user = None
-        for i, u in enumerate(_users_store):
-            if u.get("_id") == user_id or u.get("id") == user_id:
-                _users_store[i].update(update_fields)
-                user = dict(_users_store[i])
-                break
+    await database.update(users, update_fields, users.c.id == user_id)
+    user = await _find_user_by_id_async(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
-    uid = user.get("id") or user.get("_id")
-    return UserResponse(
-        id=uid,
-        email=user["email"],
-        full_name=user["full_name"],
-        phone=user.get("phone"),
-        address=user.get("address"),
-        role=user["role"],
-        is_active=user.get("is_active", True),
-        created_at=user.get("created_at", datetime.utcnow()),
-    )
+    return await user_response(user)
 
 
 @router.get("/users", summary="Danh sách người dùng toàn sàn (Admin)")
-async def get_all_users(role: str = None, search: str = None):
-    db = get_db()
-    if db is not None:
-        query = {}
-        if role:
-            query["role"] = role
-        if search:
-            query["$or"] = [
-                {"full_name": {"$regex": search, "$options": "i"}},
-                {"email": {"$regex": search, "$options": "i"}},
-            ]
-        cursor = db.users.find(query).sort("created_at", -1)
-        docs = await cursor.to_list(length=100)
-        items = [
-            {
-                "id": str(d.get("_id")),
-                "email": d.get("email"),
-                "full_name": d.get("full_name"),
-                "phone": d.get("phone", ""),
-                "address": d.get("address", ""),
-                "role": d.get("role", "customer"),
-                "is_active": d.get("is_active", True),
-                "created_at": d.get("created_at", datetime.utcnow()),
-            }
-            for d in docs
-        ]
-        return {"items": items, "total": len(items)}
-    else:
-        items = [
-            {
-                "id": u.get("_id") or u.get("id"),
-                "email": u["email"],
-                "full_name": u["full_name"],
-                "phone": u.get("phone", ""),
-                "address": u.get("address", ""),
-                "role": u.get("role", "customer"),
-                "is_active": u.get("is_active", True),
-                "created_at": u.get("created_at", datetime.utcnow()),
-            }
-            for u in _users_store
-        ]
-        if role:
-            items = [u for u in items if u["role"] == role]
-        if search:
-            s = search.lower()
-            items = [u for u in items if s in u["full_name"].lower() or s in u["email"].lower()]
-        return {"items": items, "total": len(items)}
+async def get_all_users(role: str = None, search: str = None, actor: Principal = Depends(require("users.manage"))):
+    conditions = []
+    if role:
+        code = {"admin": "ADMIN", "seller": "SELLER", "customer": "BUYER"}.get(role.lower(), role.upper())
+        conditions.append(users.c.id.in_(select(user_roles.c.user_id).where(user_roles.c.role_code == code)))
+    if search:
+        conditions.append(or_(
+            users.c.full_name.icontains(search, autoescape=True),
+            users.c.email.icontains(search, autoescape=True),
+        ))
+    rows = await database.fetch_all(users, *conditions, order_by=(users.c.created_at.desc(),), limit=100)
+    items = [await user_response(user) for user in rows]
+    return {"items": items, "total": len(items)}
+
+
+class RoleAssignment(BaseModel):
+    roles: set[Literal["BUYER", "SELLER", "ADMIN", "SHIPPER"]] = Field(min_length=1)
+
+
+@router.put("/users/{user_id}/roles")
+@database.transactional
+async def assign_roles(user_id: str, data: RoleAssignment, actor: Principal = Depends(require("users.manage"))):
+    if actor.id == user_id and "ADMIN" not in data.roles:
+        raise HTTPException(400, "Không thể tự gỡ quyền quản trị")
+    if not await _find_user_by_id_async(user_id):
+        raise HTTPException(404, "Không tìm thấy người dùng")
+    if "SELLER" in data.roles and not await database.fetch_one(
+        seller_profiles, seller_profiles.c.user_id == user_id, seller_profiles.c.status == "approved",
+    ):
+        raise HTTPException(409, "Cần duyệt hồ sơ nhà vườn trước")
+    await database.delete(user_roles, user_roles.c.user_id == user_id)
+    for code in sorted(data.roles):
+        await grant_role(user_id, code)
+    role = primary_role(data.roles)
+    await database.update(users, {"role": role}, users.c.id == user_id)
+    await audit(actor, "users.role", "user", user_id)
+    return {"message": "Thành công", "user_id": user_id, "role": role, "roles": sorted(data.roles)}
 
 
 @router.patch("/users/{user_id}/status", summary="Khóa hoặc Mở khóa tài khoản (Admin)")
-async def toggle_user_status(user_id: str, is_active: bool):
-    db = get_db()
-    if db is not None:
-        res = await db.users.update_one({"_id": user_id}, {"$set": {"is_active": is_active}})
-        if res.matched_count == 0:
-            raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
-        return {"message": "Thành công", "user_id": user_id, "is_active": is_active}
-    else:
-        for i, u in enumerate(_users_store):
-            if u.get("_id") == user_id or u.get("id") == user_id:
-                _users_store[i]["is_active"] = is_active
-                return {"message": "Thành công", "user_id": user_id, "is_active": is_active}
+@database.transactional
+async def toggle_user_status(user_id: str, is_active: bool, actor: Principal = Depends(require("users.manage"))):
+    if actor.id == user_id and not is_active:
+        raise HTTPException(400, "Không thể khóa tài khoản đang quản trị")
+    if not await database.update(users, {"is_active": is_active}, users.c.id == user_id):
         raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
+    await audit(actor, "users.status", "user", user_id)
+    return {"message": "Thành công", "user_id": user_id, "is_active": is_active}
 
 
 @router.patch("/users/{user_id}/role", summary="Thay đổi quyền hạn tài khoản (Admin)")
-async def change_user_role(user_id: str, new_role: str):
-    if new_role not in ["customer", "seller", "admin"]:
-        raise HTTPException(status_code=400, detail="Quyền không hợp lệ")
-    db = get_db()
-    if db is not None:
-        res = await db.users.update_one({"_id": user_id}, {"$set": {"role": new_role}})
-        if res.matched_count == 0:
-            raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
-        return {"message": "Thành công", "user_id": user_id, "role": new_role}
-    else:
-        for i, u in enumerate(_users_store):
-            if u.get("_id") == user_id or u.get("id") == user_id:
-                _users_store[i]["role"] = new_role
-                return {"message": "Thành công", "user_id": user_id, "role": new_role}
-        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng")
+@database.transactional
+async def change_user_role(user_id: str, new_role: str, actor: Principal = Depends(require("users.manage"))):
+    if new_role not in LEGACY_ROLES:
+        raise HTTPException(400, "Quyền không hợp lệ")
+    return await assign_roles(user_id, RoleAssignment(roles=set(LEGACY_ROLES[new_role])), actor)

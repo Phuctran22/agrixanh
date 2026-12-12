@@ -1,28 +1,61 @@
 """
 AgriXanh - API Products: Quản lý sản phẩm nông sản
 """
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from app.core.access import Principal, require, audit
 from typing import Optional, List
-from app.models.schemas import ProductCreate, ProductUpdate, ProductResponse
-from app.core.database import get_db
-from app.utils.mock_data import MOCK_PRODUCTS
-from app.utils.helpers import generate_id, mongo_doc_to_dict
-from datetime import datetime
+from pydantic import BaseModel, Field
+from fastapi.responses import Response
+from sqlalchemy import Float, cast, func, select, or_
+from typing import Literal
+from app.core import database
+from app.core.batch_stock import published_stock, with_batch_stock
+from app.api.ai_vision import attach_prediction, prediction_auto_approved, prediction_matches_product, require_reviewed_prediction
+from app.core.tables import ai_labels, ai_predictions, categories, products, reviews, seller_profiles, user_roles, users
+from app.utils.helpers import generate_id
+from datetime import datetime, timezone
 import unicodedata
-import re
-import copy
 
 router = APIRouter(prefix="/products", tags=["Products"])
 
-_products_store = [dict(p) for p in MOCK_PRODUCTS]
 
-def _get_current_store():
-    global _products_store
-    if len(_products_store) < len(MOCK_PRODUCTS):
-        _products_store = [dict(p) for p in MOCK_PRODUCTS]
-    return _products_store
+def public_products():
+    disabled_sellers = select(seller_profiles.c.user_id).join(
+        users, users.c.id == seller_profiles.c.user_id,
+    ).where(or_(users.c.is_active == 0, seller_profiles.c.user_id.not_in(
+        select(user_roles.c.user_id).where(user_roles.c.role_code == "SELLER"),
+    )))
+    return products.c.status == "published", or_(
+        products.c.seller_id.is_(None), products.c.seller_id.not_in(disabled_sellers),
+    )
 
-_categories_store = ["Rau củ", "Trái cây", "Gia vị", "Thực phẩm khô", "Gạo & Ngũ cốc", "Nấm ăn"]
+
+class ProductInput(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    price: float = Field(ge=0, allow_inf_nan=False)
+    stock_quantity: int = Field(default=0, ge=0)
+    unit: str = Field(default="kg", min_length=1, max_length=50)
+    category: str = Field(default="Rau củ", min_length=1, max_length=200)
+    origin: str = Field(default="", max_length=200)
+    description: str = Field(default="", max_length=8000)
+    image_url: str = Field(default="", max_length=5_600_000)
+    season: str | None = Field(default=None, max_length=100)
+    ai_result_id: str | None = Field(default=None, max_length=64)
+
+
+class ProductEdit(ProductInput):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
+class ProductModeration(BaseModel):
+    status: Literal["published", "hidden", "rejected"]
+
+
+def management_scope(actor: Principal):
+    return () if actor.has("product.moderate") else (products.c.seller_id == actor.id,)
+
+
 
 def remove_accents(input_str: str) -> str:
     if not input_str:
@@ -31,42 +64,35 @@ def remove_accents(input_str: str) -> str:
     res = "".join([c for c in nfkd if not unicodedata.combining(c)])
     return res.replace("đ", "d").replace("Đ", "D").lower()
 
-def make_vietnamese_regex(search: str) -> str:
-    if not search:
-        return ""
-    search_norm = remove_accents(search)
-    replacements = {
-        'a': '[aàáảãạăằắẳẵặâầấẩẫậ]',
-        'e': '[eèéẻẽẹêềếểễệ]',
-        'i': '[iìíỉĩị]',
-        'o': '[oòóỏõọôồốổỗộơờớởỡợ]',
-        'u': '[uùúủũụưừứửữự]',
-        'y': '[yỳýỷỹỵ]',
-        'd': '[dđ]',
-    }
-    escaped = ""
-    for ch in search_norm:
-        escaped += replacements.get(ch, re.escape(ch) if ch in r"\^$.|?*+()[]{}" else ch)
-    return escaped
-
 def _to_response(p: dict) -> dict:
-    d = dict(p)
-    d["id"] = d.pop("_id", d.get("id", ""))
+    d = {key: value for key, value in p.items() if value is not None}
     d.setdefault("farm_name", d.get("farm") or "Green Valley Farm")
     d.setdefault("origin", "Đà Lạt, Lâm Đồng")
-    d.setdefault("ai_quality", "Loại 1 (Xuất sắc)")
-    d.setdefault("ai_details", "Đạt chuẩn VietGAP, ngoại quan đều đẹp, độ tươi mới 96%.")
-    d.setdefault("ai_color", "Màu sắc tự nhiên, đồng đều, đạt chuẩn độ chín sinh lý.")
-    d.setdefault("ai_shape", "Hình dạng cân đối, kích thước đồng đều tiêu chuẩn.")
-    d.setdefault("ai_surface", "Bề mặt căng bóng, không phát hiện sâu bệnh hoặc vết bầm dập.")
-    d.setdefault("ai_confidence", 0.96)
-    d.setdefault("freshness_score", 96)
+    d.setdefault("ai_quality", "Chưa phân loại")
     d.setdefault("rating", 4.8)
     d.setdefault("sold_count", 120)
     d.setdefault("stock_quantity", 50)
     d.setdefault("seller_id", "user_seller_001")
-    d.setdefault("created_at", datetime.utcnow())
+    d.setdefault("created_at", datetime.now(timezone.utc))
     return d
+
+
+async def with_ratings(items: list[dict]) -> list[dict]:
+    """Attach rating_avg/rating_count (visible reviews only) with a single grouped query."""
+    ids = [item["id"] for item in items if item.get("id")]
+    stats = {}
+    if ids:
+        query = select(
+            reviews.c.product_id, func.count(reviews.c.id).label("cnt"),
+            func.avg(cast(reviews.c.rating, Float)).label("avg"),
+        ).where(reviews.c.product_id.in_(ids), reviews.c.is_visible == 1).group_by(reviews.c.product_id)
+        for row in (await database.execute(query)).mappings():
+            stats[row["product_id"]] = (int(row["cnt"]), float(row["avg"] or 0))
+    for item in items:
+        count, avg = stats.get(item.get("id"), (0, 0.0))
+        item["rating_count"] = count
+        item["rating_avg"] = round(avg, 1) if count else 0.0
+    return items
 
 
 @router.get("", include_in_schema=False)
@@ -80,18 +106,16 @@ async def get_products(
     ai_quality: Optional[str] = None,
     origin: Optional[str] = None,
     in_stock: Optional[bool] = None,
+    min_rating: Optional[float] = None,
     sort_by: Optional[str] = None,
     page: int = Query(1, ge=1),
     per_page: int = Query(12, ge=1, le=50),
 ):
-    db = get_db()
-    if db is not None:
-        docs = await db.products.find({}).to_list(1000)
-        items = [_to_response(mongo_doc_to_dict(d)) for d in docs]
-    else:
-        # Load fresh mock products
-        items = [_to_response(p) for p in _get_current_store()]
-        
+    rows = await database.fetch_all(products, *public_products())
+    items = await with_ratings([_to_response(row) for row in await with_batch_stock(rows)])
+    if min_rating is not None:
+        items = [p for p in items if p["rating_avg"] >= min_rating]
+
     # Category filter
     if category and category not in ["All", "Tất cả"]:
         cat_norm = remove_accents(category)
@@ -173,12 +197,32 @@ async def get_products(
 
 @router.get("/categories", summary="Danh mục sản phẩm")
 async def get_categories():
-    db = get_db()
-    if db is not None:
-        cats = await db.categories.find().to_list(100)
-        if cats:
-            return {"categories": [c["name"] for c in cats]}
-    return {"categories": _categories_store}
+    rows = await database.fetch_all(categories, order_by=(categories.c.name,))
+    return {"categories": [row["name"] for row in rows]}
+
+
+@router.post("/categories", status_code=201, summary="Tạo danh mục sản phẩm")
+@database.transactional
+async def add_category(data: dict, actor: Principal = Depends(require("category.manage"))):
+    name = data.get("name")
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 200:
+        raise HTTPException(status_code=422, detail="Tên danh mục cần từ 1 đến 200 ký tự")
+    name = name.strip()
+    if await database.fetch_one(categories, categories.c.name == name):
+        raise HTTPException(status_code=409, detail="Danh mục đã tồn tại")
+    await database.insert(categories, {"name": name})
+    await audit(actor, "category.create", "category", name)
+    return {"name": name}
+
+
+@router.delete("/categories/{name}", summary="Xóa danh mục sản phẩm")
+@database.transactional
+async def delete_category(name: str, actor: Principal = Depends(require("category.manage"))):
+    await database.delete(ai_labels, ai_labels.c.category == name)
+    if not await database.delete(categories, categories.c.name == name):
+        raise HTTPException(status_code=404, detail="Không tìm thấy danh mục")
+    await audit(actor, "category.delete", "category", name)
+    return {"message": "Đã xóa danh mục"}
 
 
 @router.get("/origins", summary="Danh sách xuất xứ / vùng trồng đối tác")
@@ -218,106 +262,163 @@ async def get_tags():
 
 
 @router.get("/featured", summary="Sản phẩm nổi bật tuần này")
-async def get_featured(limit: int = 4):
-    all_items = [_to_response(p) for p in _get_current_store()]
-    all_items.sort(key=lambda x: x.get("sold_count", 0), reverse=True)
-    return {"items": all_items[:limit]}
+async def get_featured(limit: int = Query(4, ge=1, le=100)):
+    rows = await database.fetch_all(
+        products, *public_products(), order_by=(products.c.sold_count.desc(), products.c.id), limit=limit,
+    )
+    return {"items": await with_ratings([_to_response(row) for row in await with_batch_stock(rows)])}
 
 
 @router.get("/{product_id}/related", summary="Sản phẩm tương tự cùng danh mục")
-async def get_related_products(product_id: str, limit: int = 4):
-    store = _get_current_store()
-    target = next((p for p in store if p.get("_id") == product_id or p.get("id") == product_id), None)
-    all_items = [_to_response(p) for p in store if p.get("_id") != product_id and p.get("id") != product_id]
+async def get_related_products(product_id: str, limit: int = Query(4, ge=1, le=100)):
+    target = await database.fetch_one(products, products.c.id == product_id, *public_products())
+    rows = await database.fetch_all(products, products.c.id != product_id, *public_products(), order_by=(products.c.id,))
     if target:
-        cat = target.get("category")
-        same_cat = [p for p in all_items if p.get("category") == cat]
-        if len(same_cat) >= limit:
-            return {"items": same_cat[:limit]}
-        remaining = [p for p in all_items if p not in same_cat]
-        return {"items": (same_cat + remaining)[:limit]}
-    return {"items": all_items[:limit]}
+        rows.sort(key=lambda row: row["category"] != target["category"])
+    return {"items": await with_ratings([_to_response(row) for row in await with_batch_stock(rows[:limit])])}
+
+
+@router.get("/{product_id}/image")
+async def public_product_image(product_id: str):
+    product = await database.fetch_one(products, products.c.id == product_id, *public_products())
+    if not product or not product["ai_result_id"]:
+        raise HTTPException(404, "Không tìm thấy ảnh sản phẩm")
+    prediction = await database.fetch_one(ai_predictions, ai_predictions.c.id == product["ai_result_id"])
+    if not prediction:
+        raise HTTPException(404, "Không tìm thấy ảnh sản phẩm")
+    return Response(prediction["image"], media_type=prediction["mime_type"],
+                    headers={"X-Content-Type-Options": "nosniff"})
 
 
 @router.get("/{product_id}", summary="Chi tiết sản phẩm")
 async def get_product(product_id: str):
-    db = get_db()
-    if db is not None:
-        doc = await db.products.find_one({"_id": product_id})
-        if not doc:
-            raise HTTPException(status_code=404, detail="Không tìm thấy sản phẩm")
-        return _to_response(mongo_doc_to_dict(doc))
-    store = _get_current_store()
-    p = next((p for p in store if p.get("_id") == product_id or p.get("id") == product_id), None)
-    if not p:
+    product = await database.fetch_one(products, products.c.id == product_id, *public_products())
+    if product is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy sản phẩm")
-    return _to_response(dict(p))
+    return (await with_ratings([_to_response((await with_batch_stock([product]))[0])]))[0]
+
+
+@router.get("/management/catalog")
+async def manage_catalog(
+    actor: Principal = Depends(require("product.manage", "product.moderate")),
+    seller_id: str | None = None,
+):
+    scope = list(management_scope(actor))
+    if seller_id:
+        scope.append(products.c.seller_id == seller_id)
+    query = select(
+        products, ai_predictions.c.id.label("linked_prediction_id"),
+        ai_predictions.c.needs_review.label("prediction_needs_review"),
+    ).outerjoin(ai_predictions, ai_predictions.c.id == products.c.ai_result_id).where(
+        *scope, products.c.status != "deleted",
+    ).order_by(products.c.created_at.desc())
+    items = []
+    rows = [dict(row) for row in (await database.execute(query)).mappings()]
+    for row in await with_batch_stock(rows):
+        product = dict(row)
+        prediction_id = product.pop("linked_prediction_id")
+        needs_review = product.pop("prediction_needs_review")
+        if not product["ai_result_id"]:
+            review_status = "not_linked"
+        elif not prediction_id:
+            review_status = "missing"
+        else:
+            review_status = "pending" if needs_review else "ready"
+        items.append({**_to_response(product), "ai_review_status": review_status})
+    return {"items": items, "total": len(items)}
 
 
 @router.post("", status_code=201, include_in_schema=False)
 @router.post("/", status_code=201, summary="Tạo sản phẩm mới (Người bán)")
-async def create_product(data: dict):
-    new_id = f"prod_{generate_id()}"
-    new_prod = {
-        "_id": new_id,
-        "name": data.get("name", "Nông sản mới"),
-        "description": data.get("description", ""),
-        "price": float(data.get("price", 0)),
-        "unit": data.get("unit", "kg"),
-        "category": data.get("category", "Rau củ"),
-        "origin": data.get("origin", "Việt Nam"),
-        "image_url": data.get("image_url", ""),
-        "seller_id": data.get("seller_id", "user_seller_001"),
-        "stock_quantity": int(data.get("stock_quantity", 50)),
-        "ai_quality": data.get("ai_quality", "Loại 1 (Xuất sắc)"),
-        "ai_details": data.get("ai_details", "Độ tươi 95%, bề mặt sáng bóng không tì vết."),
-        "ai_color": data.get("ai_color", "Màu sắc tươi mới, độ chín đồng nhất."),
-        "ai_shape": data.get("ai_shape", "Kích thước tiêu chuẩn, không biến dạng."),
-        "ai_surface": data.get("ai_surface", "Vỏ nhẵn mịn, không sâu bệnh."),
-        "ai_confidence": float(data.get("ai_confidence", 0.95)),
-        "rating": 5.0,
-        "sold_count": 0,
-        "created_at": datetime.utcnow(),
+@database.transactional
+async def create_product(data: ProductInput, actor: Principal = Depends(require("product.manage"))):
+    seller = await database.fetch_one(seller_profiles, seller_profiles.c.user_id == actor.id,
+                                      seller_profiles.c.status == "approved")
+    if not seller:
+        raise HTTPException(403, "Cần hồ sơ nhà vườn đã được duyệt")
+    product = {
+        **data.model_dump(exclude={"ai_result_id"}), "id": f"prod_{generate_id()}", "seller_id": actor.id,
+        "farm_name": seller["farm_name"], "status": "pending", "rating": 0, "sold_count": 0,
+        "created_at": datetime.now(timezone.utc),
     }
-    db = get_db()
-    if db is not None:
-        await db.products.insert_one(new_prod)
-    else:
-        _products_store.append(new_prod)
-    return _to_response(dict(new_prod))
+    await database.insert(products, product)
+    if data.ai_result_id:
+        product.update(await attach_prediction(data.ai_result_id, product["id"], actor,
+                                               product_name=data.name, category=data.category))
+    await audit(actor, "product.create", "product", product["id"])
+    return _to_response(product)
 
 
 @router.put("/{product_id}", summary="Cập nhật sản phẩm")
-async def update_product(product_id: str, data: dict):
-    update_data = {k: v for k, v in data.items() if v is not None}
-    update_data.pop("_id", None)
-    update_data.pop("id", None)
-    db = get_db()
-    if db is not None:
-        result = await db.products.update_one({"_id": product_id}, {"$set": update_data})
-        if result.matched_count == 0:
-            raise HTTPException(status_code=404, detail="Không tìm thấy sản phẩm")
-        doc = await db.products.find_one({"_id": product_id})
-        return _to_response(mongo_doc_to_dict(doc))
-    else:
-        for i, p in enumerate(_products_store):
-            if p.get("_id") == product_id or p.get("id") == product_id:
-                _products_store[i].update(update_data)
-                return _to_response(dict(_products_store[i]))
-        raise HTTPException(status_code=404, detail="Không tìm thấy sản phẩm")
+@database.transactional
+async def update_product(product_id: str, data: ProductEdit,
+                         actor: Principal = Depends(require("product.manage"))):
+    values = data.model_dump(exclude={"ai_result_id"}, exclude_unset=True, exclude_none=True)
+    scoped = (products.c.id == product_id, products.c.seller_id == actor.id, products.c.status != "deleted")
+    existing = await database.fetch_one(products, *scoped)
+    if not existing:
+        raise HTTPException(404, "Không tìm thấy sản phẩm")
+    if product_id in await published_stock([product_id]):
+        if "stock_quantity" in values or values.get("unit", "kg").strip().lower() != "kg":
+            raise HTTPException(409, "Sản phẩm tính tồn kho theo lô và bán theo kg")
+    if "image_url" in values and values["image_url"] != existing["image_url"] and not data.ai_result_id:
+        values.update(dict.fromkeys(("ai_result_id", "ai_quality", "ai_confidence", "ai_details",
+                                     "ai_color", "ai_shape", "ai_surface", "freshness_score")))
+    if data.ai_result_id:
+        values.update(await attach_prediction(data.ai_result_id, product_id, actor,
+                                              product_name=values.get("name", existing["name"]),
+                                              category=values.get("category", existing["category"])))
+    if values:
+        # A new eligible AI result can approve the edited listing; other edits need review.
+        if values.keys() - {"price", "stock_quantity"}:
+            values.setdefault("status", "pending")
+        await database.update(products, values, *scoped)
+        await audit(actor, "product.update", "product", product_id)
+    product = await database.fetch_one(products, *scoped)
+    return _to_response((await with_batch_stock([product]))[0])
+
+
+@router.patch("/{product_id}/visibility")
+@database.transactional
+async def product_visibility(product_id: str, hidden: bool,
+                             actor: Principal = Depends(require("product.manage"))):
+    scoped = (products.c.id == product_id, products.c.seller_id == actor.id, products.c.status != "deleted")
+    row = await database.fetch_one(products, *scoped)
+    if not row:
+        raise HTTPException(404, "Không tìm thấy sản phẩm")
+    if row["status"] == "rejected":
+        raise HTTPException(409, "Sản phẩm cần sửa và gửi kiểm duyệt lại")
+    status = "hidden" if hidden else "pending"
+    if not hidden and row["ai_result_id"]:
+        prediction = await database.fetch_one(ai_predictions, ai_predictions.c.id == row["ai_result_id"])
+        if (prediction and prediction_auto_approved(prediction)
+                and prediction_matches_product(prediction["result"], row["name"], row["category"])):
+            status = "published"
+    await database.update(products, {"status": status}, *scoped)
+    await audit(actor, f"product.{status}", "product", product_id)
+    return {"status": status}
+
+
+@router.patch("/{product_id}/moderation")
+@database.transactional
+async def moderate_product(product_id: str, decision: ProductModeration,
+                           actor: Principal = Depends(require("product.moderate"))):
+    scoped = (products.c.id == product_id, products.c.status != "deleted")
+    product = await database.fetch_one(products, *scoped)
+    if not product:
+        raise HTTPException(404, "Không tìm thấy sản phẩm")
+    if decision.status == "published" and product["ai_result_id"]:
+        await require_reviewed_prediction(product["ai_result_id"])
+    await database.update(products, {"status": decision.status}, *scoped)
+    await audit(actor, f"product.{decision.status}", "product", product_id)
+    return {"status": decision.status}
 
 
 @router.delete("/{product_id}", summary="Xóa sản phẩm")
-async def delete_product(product_id: str):
-    db = get_db()
-    if db is not None:
-        result = await db.products.delete_one({"_id": product_id})
-        if result.deleted_count == 0:
-            raise HTTPException(status_code=404, detail="Không tìm thấy sản phẩm")
-    else:
-        global _products_store
-        before = len(_products_store)
-        _products_store = [p for p in _products_store if p.get("_id") != product_id]
-        if len(_products_store) == before:
-            raise HTTPException(status_code=404, detail="Không tìm thấy sản phẩm")
+@database.transactional
+async def delete_product(product_id: str, actor: Principal = Depends(require("product.manage", "product.moderate"))):
+    if not await database.update(products, {"status": "deleted"}, products.c.id == product_id,
+                                 products.c.status != "deleted", *management_scope(actor)):
+        raise HTTPException(404, "Không tìm thấy sản phẩm")
+    await audit(actor, "product.delete", "product", product_id)
     return {"message": "Đã xóa sản phẩm thành công"}

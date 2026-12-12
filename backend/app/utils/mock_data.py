@@ -1,5 +1,5 @@
 """
-AgriXanh - Mock Data (dùng khi không có MongoDB)
+AgriXanh - Dữ liệu mẫu cho môi trường phát triển.
 """
 from datetime import datetime, timedelta
 from app.core.security import hash_password

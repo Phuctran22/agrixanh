@@ -1,5 +1,5 @@
 """
-AgriXanh - Pydantic Models (MongoDB schemas)
+AgriXanh - Pydantic API models
 """
 from pydantic import BaseModel, Field, EmailStr
 from typing import Optional, List, Union, Dict, Any
@@ -12,6 +12,7 @@ class UserRole(str, Enum):
     customer = "customer"
     seller = "seller"
     admin = "admin"
+    shipper = "shipper"
 
 
 class OrderStatus(str, Enum):
@@ -29,6 +30,7 @@ class PaymentMethod(str, Enum):
     vnpay = "vnpay"
     momo = "momo"
     zalopay = "zalopay"
+    transfer = "transfer"
 
 
 class PaymentStatus(str, Enum):
@@ -75,6 +77,7 @@ class UserResponse(UserBase):
     id: str
     is_active: bool
     created_at: datetime
+    roles: list[str] = Field(default_factory=list)
 
 
 # ============ PRODUCT ============
@@ -114,7 +117,7 @@ class ProductResponse(ProductBase):
 class CartItem(BaseModel):
     product_id: str
     product_name: str
-    quantity: int
+    quantity: int = Field(gt=0)
     unit_price: float
     seller_id: Optional[str] = ""
     unit: Optional[str] = "kg"
@@ -131,10 +134,12 @@ class ShippingAddressDetails(BaseModel):
 
 
 class OrderCreate(BaseModel):
-    items: List[CartItem]
+    items: List[CartItem] = Field(min_length=1, max_length=100)
+    shipping_quote_ids: list[str] = Field(default_factory=list, max_length=100)
     shipping_address: Union[str, Dict[str, Any]]
     payment_method: PaymentMethod = PaymentMethod.cod
     points_to_use: Optional[int] = 0
+    coupon_code: str | None = Field(default=None, max_length=40)
     customer_id: Optional[str] = None
     customer_name: Optional[str] = None
     phone: Optional[str] = None
@@ -142,8 +147,11 @@ class OrderCreate(BaseModel):
 
 
 class OrderPreviewRequest(BaseModel):
-    items: List[CartItem]
+    items: List[CartItem] = Field(min_length=1, max_length=100)
+    shipping_quote_ids: list[str] = Field(default_factory=list, max_length=100)
+    payment_method: PaymentMethod = PaymentMethod.cod
     points_to_use: Optional[int] = 0
+    coupon_code: str | None = Field(default=None, max_length=40)
     shipping_address: Optional[Union[str, Dict[str, Any]]] = None
 
 

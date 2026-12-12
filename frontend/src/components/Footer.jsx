@@ -1,86 +1,68 @@
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { ArrowUp, Mail, Phone, QrCode, ShieldCheck, Sparkles, Store } from 'lucide-react';
+import { getUser, hasRole } from '../store/authStore';
+
+const CURRENT_YEAR = new Date().getFullYear();
 
 export default function Footer() {
+  const [user, setUser] = useState(getUser);
+  const canSell = hasRole(user, 'SELLER');
+
+  useEffect(() => {
+    const sync = () => setUser(getUser());
+    window.addEventListener('agrixanh-auth', sync);
+    return () => window.removeEventListener('agrixanh-auth', sync);
+  }, []);
+
   return (
-    <footer className="bg-white border-t border-[#dce5df] pt-14 pb-10 mt-16 text-[#5b6961]">
-      <div className="content">
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-10 mb-12">
-          <div className="col-span-1 md:col-span-2">
-            <Link to="/" className="brand mb-3">
-              <div className="logo">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M20 4c-8 0-14 4-14 10 0 3 2 5 5 5 6 0 9-7 9-15Z" />
-                  <path d="M4 21c2-6 6-10 12-13" />
-                </svg>
-              </div>
-              <div>
-                <strong>AgriXanh</strong>
-                <small>Grow green. Live well.</small>
-              </div>
+    <footer className="store-footer">
+      <div className="store-container">
+        <div className="store-footer-intro">
+          <div><span>Cùng AgriXanh</span><h2>Chọn thực phẩm lành, nuôi dưỡng sống xanh.</h2></div>
+          <Link to="/products">Khám phá nông sản <Store size={18} aria-hidden="true" /></Link>
+        </div>
+
+        <div className="store-footer-grid">
+          <div className="store-footer-about">
+            <Link to="/" className="store-brand" aria-label="AgriXanh — Trang chủ">
+              <img src="/brand/agrixanh-mark.svg" width="44" height="44" alt="" />
+              <span><strong>AgriXanh</strong><small>Nông sản sạch Việt Nam</small></span>
             </Link>
-            <p className="text-xs text-[#718078] leading-relaxed max-w-sm mt-3">
-              Nền tảng thương mại điện tử nông sản tích hợp trí tuệ nhân tạo (AI Vision) hỗ trợ phân loại chất lượng minh bạch từ nhà vườn tới bàn ăn.
-            </p>
+            <p>Kết nối nhà vườn Việt với bữa ăn gia đình. Khám phá nông sản theo mùa, thông tin nguồn gốc và kết quả đánh giá chất lượng trên từng lô hàng.</p>
+            <div className="store-footer-values"><span><Sparkles size={15} aria-hidden="true" />AI Vision</span><span><QrCode size={15} aria-hidden="true" />Truy xuất nguồn gốc</span></div>
           </div>
 
-          <div>
-            <h4 className="text-xs font-bold uppercase tracking-wider text-[#183229] mb-4">
-              Khám phá
-            </h4>
-            <ul className="flex flex-col gap-2.5 text-xs">
-              <li>
-                <Link to="/products" className="text-[#718078] hover:text-[#176b45] transition-colors">
-                  Tất cả nông sản
-                </Link>
-              </li>
-              <li>
-                <Link to="/ai-check" className="text-[#718078] hover:text-[#176b45] transition-colors">
-                  Thử nghiệm phân tích AI
-                </Link>
-              </li>
-              <li>
-                <Link to="/seller" className="text-[#718078] hover:text-[#176b45] transition-colors">
-                  Dành cho nhà vườn (Seller)
-                </Link>
-              </li>
-              <li>
-                <Link to="/admin" className="text-[#718078] hover:text-[#176b45] transition-colors">
-                  Quản trị hệ thống (Admin)
-                </Link>
-              </li>
-            </ul>
-          </div>
+          <nav aria-label="Khám phá AgriXanh">
+            <h3>Khám phá</h3>
+            <Link to="/products">Tất cả nông sản</Link>
+            <Link to="/products?category=Rau%20c%E1%BB%A7">Rau củ tươi</Link>
+            <Link to="/products?category=Tr%C3%A1i%20c%C3%A2y">Trái cây theo mùa</Link>
+            <Link to="/news">Tin tức & câu chuyện nhà vườn</Link>
+          </nav>
 
-          <div>
-            <h4 className="text-xs font-bold uppercase tracking-wider text-[#183229] mb-4">
-              Hỗ trợ & Bảo đảm
-            </h4>
-            <ul className="flex flex-col gap-2.5 text-xs">
-              <li>
-                <span className="text-[#718078]">Độ tươi chuẩn AI: 98% cam kết</span>
-              </li>
-              <li>
-                <span className="text-[#718078]">Truy xuất nguồn gốc nhà vườn</span>
-              </li>
-              <li>
-                <span className="text-[#718078]">Giao nhanh trong 2-4 giờ</span>
-              </li>
-              <li>
-                <span className="text-[#718078]">Hỗ trợ: support@agrixanh.vn</span>
-              </li>
-            </ul>
+          <nav aria-label="Đồng hành cùng AgriXanh">
+            <h3>Đồng hành</h3>
+            {!user && <><Link to="/register">Tạo tài khoản</Link><Link to="/login">Đăng nhập</Link></>}
+            {user && <Link to="/account">Tài khoản của bạn</Link>}
+            {hasRole(user, 'BUYER') && <Link to="/profile">Đơn hàng của bạn</Link>}
+            {(!user || (hasRole(user, 'BUYER') && !canSell)) && <Link to={user ? '/sell' : '/login'}>Trở thành nhà vườn</Link>}
+            {canSell && <><Link to="/seller">Kênh nhà vườn</Link><Link to="/seller/ai-evaluate">Kiểm định nông sản AI</Link></>}
+            {hasRole(user, 'ADMIN') && <Link to="/admin">Trung tâm quản trị</Link>}
+            {hasRole(user, 'SHIPPER') && <Link to="/courier">Nhiệm vụ giao hàng</Link>}
+          </nav>
+
+          <div className="store-footer-contact">
+            <h3>Kết nối với AgriXanh</h3>
+            <a href="mailto:support@agrixanh.vn"><Mail size={17} aria-hidden="true" /><span>support@agrixanh.vn</span></a>
+            <a href="tel:19006886"><Phone size={17} aria-hidden="true" /><span><strong>1900 6886</strong><small>Hỗ trợ từ 06:00 đến 21:00</small></span></a>
+            <p><ShieldCheck size={18} aria-hidden="true" /><span>Nguồn gốc rõ ràng.<br />An tâm trong từng lựa chọn.</span></p>
           </div>
         </div>
 
-        <div className="pt-6 border-t border-[#edf1ee] flex flex-col sm:flex-row justify-between items-center gap-3 text-xs text-[#9aa49f]">
-          <p>© {new Date().getFullYear()} AgriXanh Inc. Phát triển theo chuẩn giao diện AgriXanh UI Design.</p>
-          <div className="flex gap-4">
-            <span>FastAPI Backend</span>
-            <span>•</span>
-            <span>React + Tailwind</span>
-            <span>•</span>
-            <span>Gemini AI Vision</span>
-          </div>
+        <div className="store-footer-bottom">
+          <p>© {CURRENT_YEAR} AgriXanh. Kết nối nông sản Việt.</p>
+          <a href="#main-content" className="store-back-top">Về đầu trang <ArrowUp size={16} aria-hidden="true" /></a>
         </div>
       </div>
     </footer>

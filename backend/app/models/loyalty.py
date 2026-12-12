@@ -1,12 +1,5 @@
 """
-AgriXanh - Loyalty Program Models (Pydantic Schemas)
-
-Design Decision – Addresses Storage:
-  Embedded (mảng `addresses` trong User document) được chọn vì:
-  - Địa chỉ của 1 user hiếm khi > 10 entry → không có vấn đề về kích thước document.
-  - Luôn được truy vấn cùng với User (profile page), tránh extra round-trip (JOIN).
-  - Thay đổi thường xuyên cùng user nên embed giữ tính toàn vẹn dữ liệu.
-  Collection riêng phù hợp hơn nếu địa chỉ được chia sẻ giữa nhiều entity (B2B scenarios).
+AgriXanh - Pydantic models for the loyalty program and address book.
 """
 from pydantic import BaseModel, EmailStr, Field
 from typing import Optional, List
@@ -96,6 +89,10 @@ class AddressCreate(BaseModel):
     ward:           Optional[str] = ""
     district:       Optional[str] = ""
     province:       Optional[str] = ""
+    province_code:  str | None = Field(default=None, max_length=32)
+    ward_code:      str | None = Field(default=None, max_length=32)
+    latitude:       float | None = None
+    longitude:      float | None = None
     is_default:     bool = False
 
 
@@ -106,6 +103,10 @@ class AddressUpdate(BaseModel):
     ward:           Optional[str] = None
     district:       Optional[str] = None
     province:       Optional[str] = None
+    province_code:  str | None = Field(default=None, max_length=32)
+    ward_code:      str | None = Field(default=None, max_length=32)
+    latitude:       float | None = None
+    longitude:      float | None = None
     is_default:     Optional[bool] = None
 
 

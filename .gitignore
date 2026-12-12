@@ -41,12 +41,32 @@ pnpm-debug.log*
 .coverage
 htmlcov/
 .pytest_cache/
+backend/test_*.py
+*.test.js
+*.test.jsx
+
+# Non-web runtime assets (thesis docs, datasets, diagrams, agents, prototypes, training scripts)
+docs/
+data/
+diagrams/
+design-system/
+tai_lieu/
+testing/
+.agents/
+.codex/
+skills-lock.json
+pyrefly.toml
+/*.py
+/*.png
+/*.docx
+/*.pptx
+backend/scripts/
+frontend/temp_ui_design/
+frontend/AgriXanh Web UI Design.zip
 
 # IDE & Editor files
 .idea/
-.vscode/*
-!.vscode/extensions.json
-!.vscode/settings.json
+.vscode/
 *.swp
 *.swo
 

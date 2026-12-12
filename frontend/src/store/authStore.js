@@ -12,22 +12,31 @@ export const getUser = () => {
 export const setAuth = (token, user) => {
   localStorage.setItem('agrixanh_token', token);
   localStorage.setItem('agrixanh_user', JSON.stringify(user));
+  window.dispatchEvent(new Event('agrixanh-auth'));
 };
 export const clearAuth = () => {
   localStorage.removeItem('agrixanh_token');
   localStorage.removeItem('agrixanh_user');
+  window.dispatchEvent(new Event('agrixanh-auth'));
 };
+export const hasRole = (user, role) => {
+  const legacy = { customer: ['BUYER'], seller: ['BUYER', 'SELLER'], admin: ['ADMIN'] };
+  return (user?.roles || legacy[user?.role] || []).includes(role);
+};
+
+const cartKey = () => `agrixanh_cart_${getUser()?.id || 'guest'}`;
 
 // Cart store
 export const getCart = () => {
+  if (!hasRole(getUser(), 'BUYER')) return [];
   try {
-    return JSON.parse(localStorage.getItem('agrixanh_cart') || '[]');
+    return JSON.parse(localStorage.getItem(cartKey()) || '[]');
   } catch {
     return [];
   }
 };
 export const saveCart = (cart) => {
-  localStorage.setItem('agrixanh_cart', JSON.stringify(cart));
+  if (hasRole(getUser(), 'BUYER')) localStorage.setItem(cartKey(), JSON.stringify(cart));
 };
 export const addToCart = (product, quantity = 1) => {
   const cart = getCart();

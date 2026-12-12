@@ -6,16 +6,19 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 
 from app.core.config import settings
-from app.core.database import connect_db, disconnect_db
-from app.api import auth, products, orders, inventory, payments, ai_vision, statistics, loyalty
+from app.core.database import connect_db, disconnect_db, ping_db
+from app.api import auth, products, orders, inventory, payments, ai_vision, statistics, loyalty, sellers, coupons, community, content, finance
+from app.api import ai_chat, batches, shipping, shipping_operations
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Lifecycle: khởi động và tắt ứng dụng."""
     await connect_db()
-    yield
-    await disconnect_db()
+    try:
+        yield
+    finally:
+        await disconnect_db()
 
 
 app = FastAPI(
@@ -46,6 +49,15 @@ app.include_router(payments.router, prefix="/api/v1")
 app.include_router(ai_vision.router, prefix="/api/v1")
 app.include_router(statistics.router, prefix="/api/v1")
 app.include_router(loyalty.router,    prefix="/api/v1")
+app.include_router(sellers.router, prefix="/api/v1")
+app.include_router(coupons.router, prefix="/api/v1")
+app.include_router(community.router, prefix="/api/v1")
+app.include_router(content.router, prefix="/api/v1")
+app.include_router(finance.router, prefix="/api/v1")
+app.include_router(shipping.router, prefix="/api/v1")
+app.include_router(shipping_operations.router, prefix="/api/v1")
+app.include_router(batches.router, prefix="/api/v1")
+app.include_router(ai_chat.router, prefix="/api/v1")
 
 
 @app.get("/", tags=["Root"])
@@ -60,4 +72,5 @@ async def root():
 
 @app.get("/health", tags=["Health"])
 async def health():
-    return {"status": "healthy", "service": "AgriXanh Backend"}
+    await ping_db()
+    return {"status": "healthy", "service": "AgriXanh Backend", "database": "sqlserver"}

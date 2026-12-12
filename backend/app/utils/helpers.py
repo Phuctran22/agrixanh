@@ -1,8 +1,6 @@
 """
 AgriXanh - Hàm tiện ích chung
 """
-from datetime import datetime
-from typing import Any, Dict
 import uuid
 
 
@@ -14,23 +12,6 @@ def generate_id() -> str:
 def format_price(amount: float) -> str:
     """Định dạng tiền VNĐ."""
     return f"{amount:,.0f} ₫"
-
-
-def mongo_doc_to_dict(doc: Any) -> Dict:
-    """Chuyển MongoDB document sang dict, đổi _id thành id."""
-    if doc is None:
-        return None
-    if isinstance(doc, dict):
-        result = {}
-        for k, v in doc.items():
-            if k == "_id":
-                result["id"] = str(v)
-            elif isinstance(v, datetime):
-                result[k] = v
-            else:
-                result[k] = v
-        return result
-    return doc
 
 
 def paginate(data: list, page: int = 1, per_page: int = 10) -> dict:

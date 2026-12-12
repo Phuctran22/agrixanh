@@ -1,0 +1,133 @@
+{
+  "model_name": "EfficientNet-B0 Multi-Task (AgriXanh Trained)",
+  "backbone": "efficientnet_b0",
+  "trained_at": "2026-11-20T15:47:27.929611+00:00",
+  "device_trained": "cuda",
+  "gpu_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+  "train_seconds": 313.65,
+  "best_epoch": 23,
+  "ripeness_classes": [
+    "20%",
+    "40%",
+    "60%",
+    "80%",
+    "100%"
+  ],
+  "quality_classes": [
+    "bad",
+    "good"
+  ],
+  "ripeness_test_metrics": {
+    "n": 99,
+    "accuracy_pct": 97.98,
+    "macro_f1_pct": 97.97,
+    "confusion_matrix": [
+      [
+        19,
+        1,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        19,
+        0,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        20,
+        0,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        20,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        1,
+        19
+      ]
+    ],
+    "mae_ripeness_pct": 3.71,
+    "within_1_level_acc_pct": 100.0,
+    "report": {
+      "20%": {
+        "precision": 1.0,
+        "recall": 0.95,
+        "f1-score": 0.9743589743589743,
+        "support": 20.0
+      },
+      "40%": {
+        "precision": 0.95,
+        "recall": 1.0,
+        "f1-score": 0.9743589743589743,
+        "support": 19.0
+      },
+      "60%": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1-score": 1.0,
+        "support": 20.0
+      },
+      "80%": {
+        "precision": 0.9523809523809523,
+        "recall": 1.0,
+        "f1-score": 0.975609756097561,
+        "support": 20.0
+      },
+      "100%": {
+        "precision": 1.0,
+        "recall": 0.95,
+        "f1-score": 0.9743589743589743,
+        "support": 20.0
+      },
+      "accuracy": 0.9797979797979798,
+      "macro avg": {
+        "precision": 0.9804761904761905,
+        "recall": 0.9800000000000001,
+        "f1-score": 0.9797373358348969,
+        "support": 99.0
+      },
+      "weighted avg": {
+        "precision": 0.9807840307840308,
+        "recall": 0.9797979797979798,
+        "f1-score": 0.979791662718492,
+        "support": 99.0
+      }
+    }
+  },
+  "quality_test_metrics": {
+    "n": 39,
+    "accuracy_pct": 84.62,
+    "macro_f1_pct": 84.36,
+    "confusion_matrix": [
+      [
+        14,
+        5
+      ],
+      [
+        1,
+        19
+      ]
+    ],
+    "roc_auc_pct": 94.74,
+    "tp": 19,
+    "tn": 14,
+    "fp": 5,
+    "fn": 1,
+    "bad_recall_pct": 73.68,
+    "good_recall_pct": 95.0,
+    "good_precision_pct": 79.17,
+    "false_positive_rate_pct": 26.32
+  }
+}
